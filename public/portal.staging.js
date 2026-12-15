@@ -847,6 +847,29 @@
     });
   }
 
+  // A page with no custom-audio section of its own shows them at the top of My Files instead.
+  //
+  // The section is optional Webflow markup, and without it a delivered audio had nowhere to
+  // appear: the dashboard said "delivered" and the member saw nothing. My Files is the list
+  // members already look in for things Lindsay has sent them, so that is the fallback. Once
+  // the page has a `custom-audios-list`, this returns the files untouched.
+  function filesWithCustomAudios(data) {
+    var files = data.files || [];
+    var audios = data.custom_audios || [];
+    if (!audios.length || byField('custom-audios-list')) return files;
+    var asFiles = [];
+    for (var i = 0; i < audios.length; i++) {
+      asFiles.push({
+        title: audios[i].title,
+        description: audios[i].description,
+        uploaded_at: audios[i].delivered_at,
+        public_url: audios[i].stream_url,
+        file_type: audios[i].file_type
+      });
+    }
+    return asFiles.concat(files);
+  }
+
   // No empty state on purpose: most members will never have one, so an empty section would
   // only advertise something they can't get here. With none, the section stays hidden.
   function renderCustomAudios(audios) {
@@ -1080,7 +1103,7 @@
     renderList(
       byField('ind-files-list'),
       byField('ind-files-empty'),
-      data.files,
+      filesWithCustomAudios(data),
       fillFileCard
     );
     renderCustomAudios(data.custom_audios);

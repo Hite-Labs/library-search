@@ -90,6 +90,10 @@ Recordings Lindsay made for this one member, delivered from their client page in
 dashboard. Most members have none, so there is **no empty state**: the whole section is hidden
 unless the array has items.
 
+If the page has no `custom-audios-list` at all, the script puts these at the top of **My Files**
+(`ind-files-list`) instead, so a delivered audio is never invisible. Members without the
+individual coaching panel don't see My Files, so they still need this section.
+
 | data-field | kind | source | shows | notes |
 |---|---|---|---|---|
 | `custom-audios-section` | wrapper | `data.custom_audios[]` | the section (heading + list) | hidden when the array is empty |
