@@ -165,17 +165,63 @@ function EnrollmentHeader({
  * return. Sharing the login link as the everyday one is what forces a needless
  * re-authentication, so both are offered side by side rather than picking one.
  */
-function ClientPortalLinks({ email }: { email: string }) {
+function ClientPortalLinks({ email, clientId }: { email: string; clientId: string }) {
   if (!PORTAL_LOGIN_URL && !PORTAL_URL) return null;
   return (
-    <div className="mt-1 flex items-center gap-3">
+    <div className="mt-1 flex flex-wrap items-center gap-3">
       <CopyLinkButton
         variant="text"
         label="Copy login link"
         value={PORTAL_LOGIN_URL ? `${PORTAL_LOGIN_URL}?email=${encodeURIComponent(email)}` : ''}
       />
       <CopyLinkButton variant="text" label="Copy portal link" value={PORTAL_URL} />
+      {PORTAL_URL && <ViewAsClientButton clientId={clientId} />}
     </div>
+  );
+}
+
+/**
+ * Opens the real portal page showing what this client is sent, without their login. The link
+ * is made on demand, works for a few minutes, and is read-only.
+ *
+ * The tab is opened before the request, not after: a window opened once an `await` has
+ * returned no longer counts as the result of the click, and the browser blocks it as a popup.
+ */
+function ViewAsClientButton({ clientId }: { clientId: string }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        className="text-xs text-plum/70 hover:text-plum underline underline-offset-2 disabled:opacity-50"
+        onClick={async () => {
+          setError(null);
+          setBusy(true);
+          const tab = window.open('', '_blank');
+          // Cut the new tab's link back to this one. Without it, any script on the portal
+          // page could send the dashboard tab somewhere else, such as a fake login page.
+          // (`noopener` would do the same but makes window.open return null.)
+          if (tab) tab.opener = null;
+          try {
+            const res = await fetch(`/api/clients/${clientId}/portal-preview`, { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.url) throw new Error(data.error ?? `Could not open the preview (HTTP ${res.status})`);
+            if (tab) tab.location.href = data.url;
+            else window.location.href = data.url;
+          } catch (err) {
+            tab?.close();
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? 'Opening…' : 'View portal as client'}
+      </button>
+      {error && <span className="text-xs text-red-600">{error}</span>}
+    </>
   );
 }
 
@@ -338,7 +384,7 @@ function IdentityCard({
       <h1 className="text-xl font-serif text-slate">{client.name}</h1>
       <p className="text-sm text-slate/60 mt-0.5 truncate">{client.email}</p>
       {/* Login link (email pre-filled, first access) + portal link (returning members). */}
-      <ClientPortalLinks email={client.email} />
+      <ClientPortalLinks email={client.email} clientId={client.id} />
       {setup && <SetupLinksRow setup={setup} />}
       {hasIndividual && <LibraryAccessLine client={client} />}
     </div>

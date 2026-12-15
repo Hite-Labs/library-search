@@ -1450,6 +1450,12 @@
     })
       .then(function (response) {
         if (response.status === 401) {
+          if (previewToken()) {
+            forgetPreview();
+            throw new PortalError(
+              'This preview link has expired. Open a new one from the client page in the dashboard.'
+            );
+          }
           throw new PortalError('Your session has expired. Please sign in again.');
         }
         // The API no longer 404s for a member without a client record — that member is the
@@ -1478,6 +1484,57 @@
       });
   }
 
+  // The token is taken out of the address bar as soon as it is read and kept for this tab
+  // only, so it is not left in browser history or picked up by anything that reports page
+  // URLs. Everything here is wrapped: a mangled link or blocked storage must degrade to "no
+  // preview", never to a portal that fails to load for a real member.
+  var PREVIEW_KEY = 'portal-preview';
+  var activePreview = null;
+
+  function previewToken() {
+    if (activePreview !== null) return activePreview;
+    var value = '';
+    try {
+      var match = /[?&]preview=([^&#]+)/.exec(window.location.search);
+      if (match) {
+        value = decodeURIComponent(match[1]);
+        var rest = window.location.search
+          .replace(/([?&])preview=[^&#]*&?/, '$1')
+          .replace(/[?&]$/, '');
+        window.history.replaceState(null, '', window.location.pathname + rest + window.location.hash);
+        window.sessionStorage.setItem(PREVIEW_KEY, value);
+      } else {
+        value = window.sessionStorage.getItem(PREVIEW_KEY) || '';
+      }
+    } catch (e) {
+      /* fall through with whatever was read */
+    }
+    activePreview = value.indexOf('preview.') === 0 ? value : '';
+    return activePreview;
+  }
+
+  // An expired preview must not keep hijacking this tab's later, ordinary visits.
+  function forgetPreview() {
+    try {
+      window.sessionStorage.removeItem(PREVIEW_KEY);
+    } catch (e) {
+      /* nothing to forget */
+    }
+  }
+
+  // Says plainly that this is not the viewer's own portal, so a preview left open in a tab
+  // is never mistaken for the real thing. Built here because it is an admin tool, not
+  // something Lindsay should have to design into the member page.
+  function showPreviewBanner() {
+    var bar = document.createElement('div');
+    bar.textContent =
+      'Preview: you are viewing this portal as a client. Read-only; the link stops working after 15 minutes.';
+    bar.style.cssText =
+      'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:10px 16px;' +
+      'background:#3b1d4a;color:#fff;font:14px/1.4 system-ui,sans-serif;text-align:center;';
+    document.body.appendChild(bar);
+  }
+
   function PortalError(message) {
     this.message = message;
     this.isPortalError = true;
@@ -1491,6 +1548,16 @@
     initModal();
     initTabs();
     initBuyButtons();
+
+    // An admin's "view as this client" link (dashboard → client page). The token stands in
+    // for the member login on this one request; the server decides whose data it names, and
+    // refuses it once it has expired.
+    var preview = previewToken();
+    if (preview) {
+      showPreviewBanner();
+      loadPortal(preview);
+      return;
+    }
 
     if (!window.$memberstackDom || !window.$memberstackDom.getMemberCookie) {
       showError('Membership service is unavailable. Please try again later.');

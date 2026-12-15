@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getClientByMemberstackId,
@@ -28,6 +29,7 @@ import {
 } from '@/lib/memberstack';
 import { challengeAccess } from '@/lib/challenge-days';
 import { env } from '@/lib/env';
+import { isPreviewToken, verifyPreviewToken } from '@/lib/portal-preview';
 
 export const runtime = 'nodejs';
 
@@ -64,6 +66,20 @@ export const runtime = 'nodejs';
  * src — but only while stopped, since changing src mid-playback restarts the track.
  */
 const PLAYBACK_URL_TTL_SECONDS = 12 * 60 * 60;
+
+/**
+ * How long the media links in THIS response should work.
+ *
+ * Twelve hours for a member, as above. For an admin preview, only as long as the preview
+ * token has left: that token travels in a URL, and a link that outlived it by half a day
+ * would turn "a 15-minute preview" into 12 hours of access to someone's recordings for
+ * anyone who caught sight of the URL. Carried per request rather than as a parameter so
+ * that no signing call, present or future, can be missed.
+ */
+const previewSecondsLeft = new AsyncLocalStorage<number>();
+function playbackTtl(): number {
+  return Math.min(PLAYBACK_URL_TTL_SECONDS, previewSecondsLeft.getStore() ?? PLAYBACK_URL_TTL_SECONDS);
+}
 
 /**
  * The individual payload as sent when the member isn't entitled to (or has no) coaching.
@@ -121,7 +137,7 @@ async function buildPortalCustomAudios(clientId: string): Promise<PortalCustomAu
       title: a.title,
       description: a.description || null,
       delivered_at: a.delivered_at,
-      stream_url: await getPresignedGetUrl(a.r2_key as string, PLAYBACK_URL_TTL_SECONDS),
+      stream_url: await getPresignedGetUrl(a.r2_key as string, playbackTtl()),
       file_type: a.media_type,
     })),
   );
@@ -363,7 +379,7 @@ async function buildCohortObject(memberstackId: string) {
     title: f.title,
     description: f.description || null,
     uploaded_at: f.created_at,
-    public_url: await getPresignedGetUrl(f.r2_key, PLAYBACK_URL_TTL_SECONDS),
+    public_url: await getPresignedGetUrl(f.r2_key, playbackTtl()),
     file_type: f.media_type,
   });
 
@@ -398,7 +414,7 @@ async function buildCohortObject(memberstackId: string) {
           prompt_text: s.prompt_text,
           locked,
           recording_url:
-            locked || !recording ? null : await getPresignedGetUrl(recording.r2_key, PLAYBACK_URL_TTL_SECONDS),
+            locked || !recording ? null : await getPresignedGetUrl(recording.r2_key, playbackTtl()),
           file_type: locked || !recording ? null : recording.media_type,
           files: locked ? [] : await Promise.all(sessionFiles.map(toPortalFile)),
         };
@@ -492,13 +508,31 @@ function joiningOpen(run: Challenge | null): boolean {
 // Verifies the _ms-mid token, resolves the client, and returns goal/progress + sessions
 // (NEVER internal notes/coach_actions) + recordings with fresh signed URLs.
 export async function GET(req: NextRequest) {
+  const authHeader = req.headers.get('authorization');
+  const token = authHeader ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  // An admin's "view as this client" link carries a preview token instead of a member login
+  // (lib/portal-preview.ts). It resolves to the same thing a real login does — one member
+  // id — so the handler below runs unchanged and the admin is sent exactly what that member
+  // would be, with media links cut down to the token's own remaining life.
+  if (isPreviewToken(token)) {
+    const preview = verifyPreviewToken(token);
+    if (!preview) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401, headers: corsHeaders(req.headers.get('origin')) },
+      );
+    }
+    return previewSecondsLeft.run(preview.secondsLeft, () => respond(req, { id: preview.id }));
+  }
+  return respond(req, token ? await verifyMemberToken(token) : null);
+}
+
+async function respond(req: NextRequest, verified: { id: string } | null) {
   const origin = req.headers.get('origin');
   const cors = corsHeaders(origin);
 
-  // 1. Verify the member token (same trusted-id pattern as /api/search).
-  const authHeader = req.headers.get('authorization');
-  const token = authHeader ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-  const verified = token ? await verifyMemberToken(token) : null;
+  // 1. The caller was identified in GET (same trusted-id pattern as /api/search).
   if (!verified) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: cors });
   }
@@ -673,7 +707,7 @@ export async function GET(req: NextRequest) {
       title: r.title,
       session_label: r.session_label,
       recorded_at: r.created_at,
-      public_url: await getPresignedGetUrl(r.r2_key, PLAYBACK_URL_TTL_SECONDS),
+      public_url: await getPresignedGetUrl(r.r2_key, playbackTtl()),
       file_type: r.media_type,
     })),
   );
@@ -684,7 +718,7 @@ export async function GET(req: NextRequest) {
       title: f.title,
       description: f.description || null,
       uploaded_at: f.created_at,
-      public_url: await getPresignedGetUrl(f.r2_key, PLAYBACK_URL_TTL_SECONDS),
+      public_url: await getPresignedGetUrl(f.r2_key, playbackTtl()),
       file_type: f.media_type,
     })),
   );
