@@ -16,6 +16,10 @@ const envSchema = z.object({
   NEON_DATABASE_URL: z.string().min(1),
 
   ANTHROPIC_API_KEY: z.string().min(1),
+  // Optional: the Claude model to use instead of the default in lib/anthropic.ts. Normally
+  // unset — the app replaces a retired model by itself. This is the override for when that
+  // choice needs correcting, without a code change.
+  ANTHROPIC_MODEL: optionalString(),
   VOYAGE_API_KEY: z.string().min(1),
   ASSEMBLYAI_API_KEY: z.string().min(1),
 

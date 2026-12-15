@@ -13,6 +13,9 @@ export const PresignSchema = z.object({
 export const AnalyzeSchema = z.object({
   publicUrl: z.string().url(),
   mediaType: z.enum(['audio', 'video', 'pdf']),
+  // Sent when retrying only the AI step: the transcript is already in hand, so the
+  // recording isn't transcribed (and paid for) a second time.
+  transcript: z.string().min(1).optional(),
 });
 
 export const FinalizeUploadSchema = z.object({

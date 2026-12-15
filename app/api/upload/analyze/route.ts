@@ -22,15 +22,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'PDFs are entered manually' }, { status: 400 });
   }
 
-  // Step 1: transcribe
+  // Step 1: transcribe — unless this is a retry of step 2 alone, which sends the transcript
+  // it already has. Duration stays with the caller in that case, hence null.
   let transcript: string;
-  let durationSeconds: number | null;
-  try {
-    const result = await transcribe(publicUrl);
-    transcript = result.text;
-    durationSeconds = result.durationSeconds;
-  } catch (err) {
-    return NextResponse.json({ ok: false, step: 'transcribe', error: String(err) }, { status: 500 });
+  let durationSeconds: number | null = null;
+  if (parsed.data.transcript) {
+    transcript = parsed.data.transcript;
+  } else {
+    try {
+      const result = await transcribe(publicUrl);
+      transcript = result.text;
+      durationSeconds = result.durationSeconds;
+    } catch (err) {
+      return NextResponse.json({ ok: false, step: 'transcribe', error: String(err) }, { status: 500 });
+    }
   }
 
   // Step 2: analyze transcript -> metadata
@@ -38,8 +43,9 @@ export async function POST(req: NextRequest) {
   let moodTags: string[] = [];
   let useCases: string[] = [];
   let modality = 'Other';
-  // Set when the transcript came back but couldn't be analysed. The upload still
-  // succeeds — the form just opens empty for manual entry, and this explains why.
+  // Set when the transcript came back but couldn't be analysed. The request still answers
+  // ok so the form opens for manual entry, and this explains why. Note what "ok" does NOT
+  // mean: nothing is in the library until the form is saved, and the panel says so.
   let analyzeNote: string | undefined;
 
   if (transcript.trim()) {

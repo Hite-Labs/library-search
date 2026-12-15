@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, FormEvent } from 'react';
+import { useEffect, useState, FormEvent } from 'react';
 import { FilePicker } from '@/components/upload/FilePicker';
 import { TagInput } from '@/components/upload/TagInput';
 import { SuggestButton } from '@/components/upload/SuggestButton';
@@ -191,6 +191,41 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
     }
   }
 
+  // Ask the AI again for the details, reusing the transcript already in hand — no second
+  // upload and no second transcription. Fills only what is still empty, so anything typed
+  // in the meantime is kept whether the retry works or not.
+  async function handleRetryAnalyze() {
+    if (!publicUrl || !transcript) return;
+    setAnalyzing(true);
+    setStepError(null);
+    setProgress('Asking the AI again…');
+    try {
+      const res = await fetch('/api/upload/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ publicUrl, mediaType, transcript }),
+      });
+      const data = await readJson(res, 'analyze');
+      if (!data.ok) throw { step: data.step ?? 'analyze', error: data.error ?? 'Analyze failed' };
+      if (data.analyzeNote) {
+        setAnalyzeNote(data.analyzeNote);
+        return;
+      }
+      if (!description.trim()) setDescription(data.description ?? '');
+      if (!moodTags.trim()) setMoodTags(data.moodTags ?? '');
+      if (!useCases.trim()) setUseCases(data.useCases ?? '');
+      // 'Other' is what the failed attempt left behind; anything else was picked by hand.
+      if (data.modality && modality === 'Other') setModality(data.modality);
+      setAnalyzeNote(null);
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && 'step' in err) setStepError(err as StepError);
+      else setStepError({ step: 'unknown', error: String(err) });
+    } finally {
+      setAnalyzing(false);
+      setProgress(null);
+    }
+  }
+
   // PDF path: upload to R2 now, then show the manual form (no transcript).
   async function handlePdfUpload() {
     if (!file) return;
@@ -285,9 +320,26 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
     setPublicUrl(null);
     setTranscript(null);
     setAnalyzed(false);
+    // Both describe the upload that is now gone. Left up, the amber one would sit under
+    // "Added X to the library" still saying it isn't in the library.
+    setAnalyzeNote(null);
+    setStepError(null);
   }
 
   const busy = analyzing || saving;
+
+  // The file is in storage but nothing is in the library until Save. Walking away here is
+  // how a recording once looked uploaded and reached nobody, so the browser asks first.
+  const unsaved = analyzed && Boolean(r2Key);
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = ''; // older Safari only asks when this is set
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved]);
   const isPdf = mediaType === 'pdf';
 
   return (
@@ -307,8 +359,22 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
 
       {analyzeNote && (
         <div className="mb-3 bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm">
-          <p className="font-medium text-amber-900">Uploaded — fill the details in yourself</p>
-          <p className="text-amber-700 mt-1">{analyzeNote}</p>
+          <p className="font-medium text-amber-900">
+            Not in the library yet — add a description and press Save to Library
+          </p>
+          <p className="text-amber-700 mt-1">
+            The file is stored, but the AI couldn&apos;t fill the details in: {analyzeNote}
+          </p>
+          {transcript && (
+            <button
+              type="button"
+              onClick={handleRetryAnalyze}
+              disabled={busy}
+              className="mt-2 text-sm font-medium text-amber-900 underline disabled:opacity-50"
+            >
+              Try the AI again
+            </button>
+          )}
         </div>
       )}
 
@@ -350,7 +416,9 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
             <div className="bg-petal/40 border border-gold/20 rounded-lg px-3 py-2 text-xs text-slate/60">
               {isPdf
                 ? 'PDF uploaded. Fill in the details below.'
-                : 'Transcribed and pre-filled from the recording — review and adjust, then save.'}
+                : analyzeNote
+                  ? 'Transcribed, but the details need filling in by hand. Nothing is saved until you press Save to Library.'
+                  : 'Transcribed and pre-filled from the recording — review and adjust, then save.'}
             </div>
 
             <div>
